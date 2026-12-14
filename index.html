@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="theme-color" content="#12141c">
+<title>伴奏パッド</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+  html,body{height:100%}
+  body{margin:0;background:#12141c;color:#fff;font-family:sans-serif;
+       display:flex;flex-direction:column;height:100vh;height:100dvh;padding:12px;gap:12px;touch-action:manipulation}
+  h1{font-size:16px;margin:0;text-align:center;color:#9aa;font-weight:normal}
+  #pads{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:12px}
+  .pad{border:none;border-radius:20px;font-size:40px;font-weight:bold;color:#fff;
+       background:#2a3050;transition:transform .05s,background .1s,box-shadow .1s}
+  .pad.on{background:#ff5a7a;transform:scale(.97);box-shadow:0 0 24px #ff5a7a99}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:17px}
+  .row button{font-size:26px;width:60px;height:52px;border:none;border-radius:12px;background:#2a3050;color:#fff}
+  .row button:active{background:#3d4670}
+  #play{width:100%;height:72px;flex-shrink:0;font-size:24px;font-weight:bold;border:none;border-radius:16px;
+        background:#35c98a;color:#012}
+  #play.stop{background:#e0a030}
+  #play.count{background:#5aa0ff}
+  input[type=range]{flex:1;height:36px}
+  label{display:flex;align-items:center;gap:8px;padding:6px 0}
+  input[type=checkbox]{width:28px;height:28px}
+</style>
+</head>
+<body>
+<h1>伴奏パッド(4コード・ループ)</h1>
+
+<div id="pads"></div>
+
+<div class="row">
+  <label><input type="checkbox" id="auto" checked>コード自動進行</label>
+  <label><input type="checkbox" id="drum" checked>ドラム</label>
+</div>
+<div class="row">
+  <span>テンポ <b id="bpmv">96</b></span>
+  <input type="range" id="bpm" min="70" max="120" value="96">
+</div>
+<div class="row">
+  <span>キー <b id="trv">±0</b></span>
+  <span><button id="down">−</button> <button id="up">＋</button></span>
+</div>
+<button id="play">▶ スタート</button>
+
+<script>
+const NOTE=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+// C#m / F#m / A / B (MIDI番号: C#3=49)
+const CHORDS=[{root:49,minor:true},{root:54,minor:true},{root:57,minor:false},{root:59,minor:false}];
+// 16分音符の位置 (0〜15)。3+3+2 / 3+3+2 のシンコペーション
+const HIT=[0,3,6,8,11,14];
+const BASS=[0,3,6,8,11,14];
+const KICK=[0,6,8];
+const SNARE=[4,12];
+
+let ctx,master,noiseBuf,timer=null,wakeLock=null;
+let bpm=96,tr=0,cur=0,step=0,bar=0,nextTime=0,counting=0;
+
+const $=id=>document.getElementById(id);
+const hz=m=>440*Math.pow(2,(m-69)/12);
+const chordName=c=>NOTE[((c.root+tr)%12+12)%12]+(c.minor?'m':'');
+
+// ---- 画面 ----
+const padEls=CHORDS.map((c,i)=>{
+  const b=document.createElement('button');
+  b.className='pad';
+  b.addEventListener('pointerdown',e=>{
+    e.preventDefault();init();
+    cur=i;light(i);
+    if(!timer)stab(i,ctx.currentTime+0.01,0.3);   // 停止中は単発で鳴らす
+  });
+  $('pads').appendChild(b);
+  return b;
+});
+function labels(){
+  padEls.forEach((b,i)=>b.textContent=chordName(CHORDS[i]));
+  $('trv').textContent=(tr>0?'+':tr<0?'':'±')+tr;
+}
+function light(i){padEls.forEach((b,j)=>b.classList.toggle('on',i===j));}
+function at(t,fn){setTimeout(fn,Math.max(0,(t-ctx.currentTime)*1000));}
+labels();light(0);
+
+// ---- 音 ----
+function init(){
+  if(ctx){if(ctx.state==='suspended')ctx.resume();return;}
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  const comp=ctx.createDynamicsCompressor();
+  master=ctx.createGain();master.gain.value=0.8;
+  master.connect(comp);comp.connect(ctx.destination);
+  noiseBuf=ctx.createBuffer(1,ctx.sampleRate*0.3,ctx.sampleRate);
+  const d=noiseBuf.getChannelData(0);
+  for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+}
+function tone(type,f,t,vol,dur){
+  const o=ctx.createOscillator(),g=ctx.createGain();
+  o.type=type;o.frequency.value=f;
+  g.gain.setValueAtTime(0.0001,t);
+  g.gain.linearRampToValueAtTime(vol,t+0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  o.connect(g);g.connect(master);o.start(t);o.stop(t+dur+0.02);
+}
+// マリンバ風: 基音 + 4倍音(短く) + 10倍音(ごく短いアタック)
+function marimba(m,t,vol){
+  tone('sine',hz(m),t,vol,0.45);
+  tone('sine',hz(m)*4,t,vol*0.3,0.1);
+  tone('sine',hz(m)*10,t,vol*0.08,0.03);
+}
+// ベース: 低音 + スマホのスピーカーでも聞こえるよう1オクターブ上を薄く
+function bass(m,t){tone('triangle',hz(m),t,0.5,0.28);tone('sine',hz(m)*2,t,0.15,0.2);}
+function stab(i,t,vol){
+  const c=CHORDS[i],r=c.root+tr+12;
+  [r,r+(c.minor?3:4),r+7].forEach(m=>marimba(m,t,vol));
+}
+function kick(t){
+  const o=ctx.createOscillator(),g=ctx.createGain();
+  o.frequency.setValueAtTime(140,t);o.frequency.exponentialRampToValueAtTime(45,t+0.12);
+  g.gain.setValueAtTime(0.9,t);g.gain.exponentialRampToValueAtTime(0.0001,t+0.2);
+  o.connect(g);g.connect(master);o.start(t);o.stop(t+0.22);
+}
+function noise(t,type,freq,vol,dur){
+  const s=ctx.createBufferSource(),f=ctx.createBiquadFilter(),g=ctx.createGain();
+  s.buffer=noiseBuf;f.type=type;f.frequency.value=freq;
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  s.connect(f);f.connect(g);g.connect(master);s.start(t);s.stop(t+dur+0.02);
+}
+// カウントインのクリック音(1拍目は高く)
+function click(t,first){tone('square',first?1760:1320,t,0.18,0.05);}
+
+// ---- 再生 ----
+function schedule(s,t){
+  if(counting){                       // カウントイン 4拍
+    if(s%4===0){
+      const n=s/4+1;
+      click(t,n===1);
+      at(t,()=>{if(timer)$('play').textContent='カウント '+n+' / 4';});
+    }
+    return;
+  }
+  if(s===0){
+    if($('auto').checked&&bar>0)cur=(cur+1)%4;   // 1小節ごとに次のコードへ
+    const i=cur;
+    at(t,()=>{if(timer)light(i);});
+  }
+  if(HIT.includes(s))stab(cur,t,(s===0||s===8)?0.22:0.15);
+  if(BASS.includes(s))bass(CHORDS[cur].root+tr-12,t);
+  if($('drum').checked){
+    if(KICK.includes(s))kick(t);
+    if(SNARE.includes(s))noise(t,'bandpass',1800,0.4,0.12);
+    if(s%2===0)noise(t,'highpass',7000,0.08,0.03);
+  }
+}
+function tick(){
+  while(nextTime<ctx.currentTime+0.12){
+    schedule(step,nextTime);
+    nextTime+=60/bpm/4;
+    if(++step===16){
+      step=0;
+      if(counting){
+        counting=0;
+        const t=nextTime;
+        at(t,()=>{if(timer){$('play').textContent='■ ストップ';$('play').className='stop';}});
+      }else bar++;
+    }
+  }
+}
+async function keepAwake(on){
+  try{
+    if(on&&'wakeLock' in navigator)wakeLock=await navigator.wakeLock.request('screen');
+    else if(!on&&wakeLock){await wakeLock.release();wakeLock=null;}
+  }catch(e){}
+}
+function stop(){
+  clearInterval(timer);timer=null;
+  const b=$('play');b.textContent='▶ スタート';b.className='';
+  keepAwake(false);
+}
+$('play').addEventListener('pointerdown',e=>{
+  e.preventDefault();init();
+  if(timer){stop();return;}
+  if($('auto').checked)cur=0;          // 自動進行は C#m から
+  step=0;bar=0;counting=1;nextTime=ctx.currentTime+0.1;
+  timer=setInterval(tick,25);
+  const b=$('play');b.textContent='カウント';b.className='count';
+  keepAwake(true);
+});
+document.addEventListener('visibilitychange',()=>{if(timer&&document.visibilityState==='visible')keepAwake(true);});
+$('bpm').addEventListener('input',e=>{bpm=+e.target.value;$('bpmv').textContent=bpm;});
+$('up').addEventListener('pointerdown',e=>{e.preventDefault();if(tr<6){tr++;labels();}});
+$('down').addEventListener('pointerdown',e=>{e.preventDefault();if(tr>-6){tr--;labels();}});
+</script>
+</body>
+</html>
