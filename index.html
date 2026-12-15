@@ -10,7 +10,7 @@
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
   html,body{height:100%}
   body{margin:0;background:#12141c;color:#fff;font-family:sans-serif;
-       display:flex;flex-direction:column;height:100vh;height:100dvh;padding:12px;gap:12px;touch-action:manipulation}
+       display:flex;flex-direction:column;height:100vh;height:100dvh;padding:10px;gap:8px;touch-action:manipulation}
   h1{font-size:16px;margin:0;text-align:center;color:#9aa;font-weight:normal}
   #pads{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:12px}
   .pad{border:none;border-radius:20px;font-size:40px;font-weight:bold;color:#fff;
@@ -24,8 +24,22 @@
   #play.stop{background:#e0a030}
   #play.count{background:#5aa0ff}
   input[type=range]{flex:1;height:36px}
-  label{display:flex;align-items:center;gap:8px;padding:6px 0}
-  input[type=checkbox]{width:28px;height:28px}
+  label{display:flex;align-items:center;gap:5px;padding:6px 0;font-size:15px;white-space:nowrap}
+  input[type=checkbox]{width:26px;height:26px;margin:0}
+  /* サンプラー */
+  #samp{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;flex-shrink:0}
+  .sp{height:58px;border:2px dashed #3a4166;border-radius:14px;background:transparent;color:#6c7499;
+      font-size:20px;font-weight:bold;transition:transform .05s,background .08s}
+  .sp.has{border:none;background:#1f6f73;color:#fff}
+  .sp.hit{background:#5ff0d8;color:#012;transform:scale(.95)}
+  .sp.rec{border:none;background:#e0304a;color:#fff;animation:blink .6s infinite alternate}
+  body.recmode .sp:not(.rec){border:2px solid #e0304a}
+  @keyframes blink{to{opacity:.55}}
+  .btns{display:flex;gap:8px}
+  .btns button{flex:1;height:52px;border:none;border-radius:12px;background:#2a3050;color:#fff;font-size:17px;font-weight:bold}
+  #recmode.on{background:#e0304a}
+  #export.on{background:#e0304a}
+  #msg{min-height:18px;font-size:13px;color:#9aa;text-align:center;margin-top:-4px}
 </style>
 </head>
 <body>
@@ -33,9 +47,17 @@
 
 <div id="pads"></div>
 
+<div id="samp"></div>
+<div class="btns">
+  <button id="recmode">🎤 録音モード</button>
+  <button id="export">⏺ 演奏を書き出し</button>
+</div>
+<div id="msg">録音モードでパッドを押すと録音、もう一度押すと止まります</div>
+
 <div class="row">
-  <label><input type="checkbox" id="auto" checked>コード自動進行</label>
+  <label><input type="checkbox" id="auto" checked>自動進行</label>
   <label><input type="checkbox" id="drum" checked>ドラム</label>
+  <label><input type="checkbox" id="quant" checked>拍に合わせる</label>
 </div>
 <div class="row">
   <span>テンポ <b id="bpmv">96</b></span>
@@ -58,7 +80,7 @@ const BASS=[0,3,6,8,11,14];
 const KICK=[0,6,8];
 const SNARE=[4,12];
 
-let ctx,master,noiseBuf,timer=null,wakeLock=null;
+let ctx,master,exportDest,noiseBuf,timer=null,wakeLock=null;
 let bpm=96,tr=0,cur=0,step=0,bar=0,nextTime=0,counting=0;
 
 const $=id=>document.getElementById(id);
@@ -92,6 +114,9 @@ function init(){
   const comp=ctx.createDynamicsCompressor();
   master=ctx.createGain();master.gain.value=0.8;
   master.connect(comp);comp.connect(ctx.destination);
+  if(ctx.createMediaStreamDestination){        // 演奏の書き出し用
+    exportDest=ctx.createMediaStreamDestination();comp.connect(exportDest);
+  }
   noiseBuf=ctx.createBuffer(1,ctx.sampleRate*0.3,ctx.sampleRate);
   const d=noiseBuf.getChannelData(0);
   for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
@@ -189,6 +214,195 @@ $('play').addEventListener('pointerdown',e=>{
   keepAwake(true);
 });
 document.addEventListener('visibilitychange',()=>{if(timer&&document.visibilityState==='visible')keepAwake(true);});
+// ================= サンプラー (8パッド) =================
+const NSAMP=8,MAXREC=5;                 // 1パッドの最長録音秒数
+const samples=new Array(NSAMP).fill(null);   // 再生用 AudioBuffer
+const voices=new Array(NSAMP).fill(null);
+let recMode=false,recSlot=-1,recorder=null,recStopTimer=null;
+const msg=s=>$('msg').textContent=s;
+const pickMime=()=>['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg']
+  .find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(m))||'';
+
+const spEls=Array.from({length:NSAMP},(_,i)=>{
+  const b=document.createElement('button');
+  b.className='sp';b.textContent=i+1;
+  b.addEventListener('pointerdown',e=>{
+    e.preventDefault();init();
+    if(recSlot===i){stopRec();return;}
+    if(recMode){startRec(i);return;}
+    playSample(i);
+  });
+  $('samp').appendChild(b);
+  return b;
+});
+function markPad(i){spEls[i].classList.toggle('has',!!samples[i]);}
+
+$('recmode').addEventListener('pointerdown',e=>{
+  e.preventDefault();
+  if(recSlot>=0)stopRec();
+  recMode=!recMode;
+  $('recmode').classList.toggle('on',recMode);
+  document.body.classList.toggle('recmode',recMode);
+  $('recmode').textContent=recMode?'🎤 録音モード中':'🎤 録音モード';
+  msg(recMode?'録音したいパッドを押してください(最長'+MAXREC+'秒)':'パッドを押すと録音した音が鳴ります');
+});
+
+// --- 録音 ---
+async function startRec(i){
+  if(recSlot>=0)stopRec();
+  if(!navigator.mediaDevices||!window.MediaRecorder){msg('このブラウザは録音に対応していません');return;}
+  let stream;
+  try{
+    stream=await navigator.mediaDevices.getUserMedia(
+      {audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  }catch(err){msg('マイクが使えません。マイクの使用を許可してください');return;}
+  const mime=pickMime(),chunks=[];
+  const rec=recorder=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);
+  rec.ondataavailable=ev=>{if(ev.data.size)chunks.push(ev.data);};
+  rec.onstop=async()=>{
+    stream.getTracks().forEach(t=>t.stop());
+    spEls[i].classList.remove('rec');
+    if(recorder===rec)recorder=null;
+    const blob=new Blob(chunks,{type:rec.mimeType||mime});
+    try{
+      const buf=await prepare(blob);
+      if(!buf){msg('音が小さすぎて録音できませんでした');markPad(i);return;}
+      samples[i]=buf;markPad(i);
+      await dbPut(i,blob);
+      msg('パッド'+(i+1)+'に録音しました('+buf.duration.toFixed(1)+'秒)');
+    }catch(err){msg('録音の読み込みに失敗しました');markPad(i);}
+  };
+  recSlot=i;
+  spEls[i].classList.add('rec');
+  rec.start();
+  msg('● パッド'+(i+1)+' 録音中… もう一度押すと止まります');
+  recStopTimer=setTimeout(stopRec,MAXREC*1000);
+}
+function stopRec(){
+  clearTimeout(recStopTimer);
+  if(recorder&&recorder.state==='recording')recorder.stop();
+  recSlot=-1;
+}
+// 録音データ → 前後の無音を切り、音量をそろえた AudioBuffer
+async function prepare(blob){
+  const raw=await decode(blob);
+  const sr=raw.sampleRate,ch=raw.numberOfChannels,len=raw.length,th=0.02;
+  let peak=0,first=-1,last=-1;
+  for(let c=0;c<ch;c++){
+    const d=raw.getChannelData(c);
+    for(let k=0;k<len;k++){const a=Math.abs(d[k]);if(a>peak)peak=a;
+      if(a>th){if(first<0||k<first)first=k;if(k>last)last=k;}}
+  }
+  if(first<0)return null;
+  const s=Math.max(0,first-Math.floor(sr*0.01)),e=Math.min(len,last+Math.floor(sr*0.15));
+  const out=new AudioBuffer({length:e-s,numberOfChannels:ch,sampleRate:sr});
+  const gain=0.9/peak;
+  for(let c=0;c<ch;c++){
+    const d=raw.getChannelData(c).subarray(s,e),o=out.getChannelData(c);
+    for(let k=0;k<d.length;k++)o[k]=d[k]*gain;
+    const f=Math.min(d.length,Math.floor(sr*0.02));     // 終わりを短くフェードアウト
+    for(let k=0;k<f;k++)o[d.length-1-k]*=k/f;
+  }
+  return out;
+}
+async function decode(blob){
+  const ab=await blob.arrayBuffer();
+  const dc=ctx||new OfflineAudioContext(1,1,48000);
+  return await dc.decodeAudioData(ab);
+}
+
+// --- 再生 ---
+function playSample(i){
+  const buf=samples[i];
+  if(!buf){msg('パッド'+(i+1)+'はまだ空です。録音モードで録音してください');return;}
+  let t=ctx.currentTime+0.005;
+  if(timer&&$('quant').checked){                 // 演奏中は次の16分音符に合わせる
+    const six=60/bpm/4;let g=nextTime;
+    while(g-six>=t)g-=six;
+    t=g;
+  }
+  if(voices[i])try{voices[i].stop(t);}catch(err){}   // 同じパッドは前の音を止める
+  const s=ctx.createBufferSource(),g=ctx.createGain();
+  s.buffer=buf;g.gain.value=0.9;
+  s.connect(g);g.connect(master);s.start(t);
+  voices[i]=s;
+  at(t,()=>{spEls[i].classList.add('hit');setTimeout(()=>spEls[i].classList.remove('hit'),120);});
+}
+
+// --- スマホ内に保存 (IndexedDB) ---
+const DB=new Promise((res,rej)=>{
+  if(!window.indexedDB){rej();return;}
+  const r=indexedDB.open('banso',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('samples');
+  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);
+});
+function dbPut(k,v){return DB.then(db=>new Promise((res,rej)=>{
+  const t=db.transaction('samples','readwrite');t.objectStore('samples').put(v,k);
+  t.oncomplete=res;t.onerror=()=>rej(t.error);}));}
+function dbAll(){return DB.then(db=>new Promise((res,rej)=>{
+  const out=[],r=db.transaction('samples').objectStore('samples').openCursor();
+  r.onsuccess=()=>{const c=r.result;if(c){out.push([c.key,c.value]);c.continue();}else res(out);};
+  r.onerror=()=>rej(r.error);}));}
+(async()=>{
+  try{
+    if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+    for(const [k,blob] of await dbAll()){
+      try{samples[k]=await prepare(blob);markPad(k);}catch(err){}
+    }
+  }catch(err){}
+})();
+
+// --- 演奏の書き出し (伴奏+パッドを WAV に) ---
+let exRec=null,exChunks=[],exStart=0,exTick=null;
+$('export').addEventListener('pointerdown',e=>{
+  e.preventDefault();init();
+  if(exRec){exRec.stop();return;}
+  if(!exportDest||!window.MediaRecorder){msg('このブラウザは書き出しに対応していません');return;}
+  const mime=pickMime();
+  exChunks=[];
+  exRec=new MediaRecorder(exportDest.stream,mime?{mimeType:mime}:undefined);
+  exRec.ondataavailable=ev=>{if(ev.data.size)exChunks.push(ev.data);};
+  exRec.onstop=finishExport;
+  exRec.start();exStart=Date.now();
+  $('export').classList.add('on');
+  const upd=()=>{const s=Math.floor((Date.now()-exStart)/1000);
+    $('export').textContent='⏹ 書き出し終了 '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+  upd();exTick=setInterval(upd,500);
+  msg('書き出し中: 伴奏とパッドの音を録っています(マイクの声は入りません)');
+});
+async function finishExport(){
+  clearInterval(exTick);
+  const type=exRec.mimeType;exRec=null;
+  $('export').classList.remove('on');$('export').textContent='⏺ 演奏を書き出し';
+  const blob=new Blob(exChunks,{type});
+  const d=new Date(),p=n=>String(n).padStart(2,'0');
+  const name='banso-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes());
+  msg('ファイルを作っています…');
+  try{save(toWav(await decode(blob)),name+'.wav');}
+  catch(err){save(blob,name+(type.includes('mp4')?'.m4a':'.webm'));}
+  msg('ダウンロードフォルダに保存しました: '+name);
+}
+function toWav(buf){
+  const ch=Math.min(2,buf.numberOfChannels),sr=buf.sampleRate,n=buf.length;
+  const v=new DataView(new ArrayBuffer(44+n*ch*2));
+  const w=(o,s)=>{for(let k=0;k<s.length;k++)v.setUint8(o+k,s.charCodeAt(k));};
+  w(0,'RIFF');v.setUint32(4,36+n*ch*2,true);w(8,'WAVE');w(12,'fmt ');
+  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,ch,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*ch*2,true);v.setUint16(32,ch*2,true);v.setUint16(34,16,true);
+  w(36,'data');v.setUint32(40,n*ch*2,true);
+  const data=[...Array(ch)].map((_,c)=>buf.getChannelData(c));
+  let o=44;
+  for(let k=0;k<n;k++)for(let c=0;c<ch;c++){
+    const x=Math.max(-1,Math.min(1,data[c][k]));v.setInt16(o,x<0?x*0x8000:x*0x7fff,true);o+=2;}
+  return new Blob([v],{type:'audio/wav'});
+}
+function save(blob,name){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=name;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+
 $('bpm').addEventListener('input',e=>{bpm=+e.target.value;$('bpmv').textContent=bpm;});
 $('up').addEventListener('pointerdown',e=>{e.preventDefault();if(tr<6){tr++;labels();}});
 $('down').addEventListener('pointerdown',e=>{e.preventDefault();if(tr>-6){tr--;labels();}});
