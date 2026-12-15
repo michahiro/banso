@@ -33,11 +33,18 @@
   .sp.has{border:none;background:#1f6f73;color:#fff}
   .sp.hit{background:#5ff0d8;color:#012;transform:scale(.95)}
   .sp.rec{border:none;background:#e0304a;color:#fff;animation:blink .6s infinite alternate}
-  body.recmode .sp:not(.rec){border:2px solid #e0304a}
+  body.m-rec .sp:not(.rec){border:2px solid #e0304a}
+  body.m-loop .sp.has{border:2px solid #ffd34d}
+  body.m-del .sp.has{border:2px solid #ff8a3d;background:#4a2a1a}
+  .sp.looping{box-shadow:0 0 0 3px #ffd34d inset}
+  .sp.looping::after{content:' 🔁';font-size:14px}
   @keyframes blink{to{opacity:.55}}
   .btns{display:flex;gap:8px}
   .btns button{flex:1;height:52px;border:none;border-radius:12px;background:#2a3050;color:#fff;font-size:17px;font-weight:bold}
-  #recmode.on{background:#e0304a}
+  .btns button{font-size:15px;padding:0 2px}
+  #m-rec.on{background:#e0304a}
+  #m-loop.on{background:#b8901a;color:#fff}
+  #m-del.on{background:#c0581d}
   #export.on{background:#e0304a}
   /* 曲の切り替え */
   #songs{display:flex;gap:6px;flex-shrink:0}
@@ -72,10 +79,12 @@
 
 <div id="samp"></div>
 <div class="btns">
-  <button id="recmode">🎤 録音モード</button>
-  <button id="export">⏺ 演奏を書き出し</button>
+  <button id="m-rec" class="mode">🎤 録音</button>
+  <button id="m-loop" class="mode">🔁 ループ</button>
+  <button id="m-del" class="mode">🗑 消去</button>
+  <button id="export">⏺ 書き出し</button>
 </div>
-<div id="msg">録音モードでパッドを押すと録音、もう一度押すと止まります</div>
+<div id="msg">🎤録音を押してからパッドを押すと録音できます</div>
 
 <div class="row">
   <label><input type="checkbox" id="auto" checked>自動進行</label>
@@ -325,6 +334,7 @@ async function keepAwake(on){
 }
 function stop(){
   clearInterval(timer);timer=null;
+  stopAllLoops();                       // 伴奏を止めるとループも止まる
   const b=$('play');b.textContent='▶ スタート';b.className='';
   keepAwake(false);
 }
@@ -333,6 +343,12 @@ $('play').addEventListener('pointerdown',e=>{
   if(timer){stop();return;}
   if($('auto').checked)cur=0;          // 自動進行は C#m から
   step=0;bar=0;counting=1;nextTime=ctx.currentTime+0.1;
+  // ループ中のパッドはカウントイン中は休み、1小節目の頭から拍に合わせて鳴らし直す
+  const first=nextTime+16*60/bpm/4;
+  for(let i=0;i<NSAMP;i++)if(loopNext[i]!==null){
+    if(voices[i])try{voices[i].stop();}catch(err){}
+    loopNext[i]=first;
+  }
   timer=setInterval(tick,25);
   const b=$('play');b.textContent='カウント';b.className='count';
   keepAwake(true);
@@ -342,7 +358,9 @@ document.addEventListener('visibilitychange',()=>{if(timer&&document.visibilityS
 const NSAMP=8,MAXREC=5;                 // 1パッドの最長録音秒数
 const samples=new Array(NSAMP).fill(null);   // 再生用 AudioBuffer
 const voices=new Array(NSAMP).fill(null);
-let recMode=false,recSlot=-1,recorder=null,recStopTimer=null;
+let mode='play',recSlot=-1,recorder=null,recStopTimer=null;   // mode: play / rec / loop / del
+const loopNext=new Array(NSAMP).fill(null);  // ループ中のパッドの「次に鳴らす時刻」(null=ループしていない)
+let loopTimer=null;
 const msg=s=>$('msg').textContent=s;
 const pickMime=()=>['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg']
   .find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(m))||'';
@@ -353,7 +371,9 @@ const spEls=Array.from({length:NSAMP},(_,i)=>{
   b.addEventListener('pointerdown',e=>{
     e.preventDefault();init();
     if(recSlot===i){stopRec();return;}
-    if(recMode){startRec(i);return;}
+    if(mode==='rec'){startRec(i);return;}
+    if(mode==='del'){erase(i);return;}
+    if(mode==='loop'){toggleLoop(i);return;}
     playSample(i);
   });
   $('samp').appendChild(b);
@@ -361,19 +381,78 @@ const spEls=Array.from({length:NSAMP},(_,i)=>{
 });
 function markPad(i){spEls[i].classList.toggle('has',!!samples[i]);}
 
-$('recmode').addEventListener('pointerdown',e=>{
-  e.preventDefault();
+// --- モード切り替え (もう一度押すと通常モードに戻る) ---
+const MODE_MSG={
+  play:'パッドを押すと録音した音が鳴ります',
+  rec:'録音したいパッドを押してください(最長'+MAXREC+'秒)',
+  loop:'パッドを押すとループ開始、もう一度押すと止まります',
+  del:'消したいパッドを押してください(元に戻せません)'};
+function setMode(m){
   if(recSlot>=0)stopRec();
-  recMode=!recMode;
-  $('recmode').classList.toggle('on',recMode);
-  document.body.classList.toggle('recmode',recMode);
-  $('recmode').textContent=recMode?'🎤 録音モード中':'🎤 録音モード';
-  msg(recMode?'録音したいパッドを押してください(最長'+MAXREC+'秒)':'パッドを押すと録音した音が鳴ります');
-});
+  mode=(mode===m)?'play':m;
+  ['rec','loop','del'].forEach(k=>{
+    $('m-'+k).classList.toggle('on',mode===k);
+    document.body.classList.toggle('m-'+k,mode===k);
+  });
+  msg(MODE_MSG[mode]);
+}
+['rec','loop','del'].forEach(k=>$('m-'+k).addEventListener('pointerdown',e=>{e.preventDefault();setMode(k);}));
+
+// --- 消去 ---
+function erase(i){
+  if(!samples[i]){msg('パッド'+(i+1)+'は空です');return;}
+  stopLoop(i);
+  if(voices[i])try{voices[i].stop();}catch(err){}
+  samples[i]=null;voices[i]=null;markPad(i);
+  dbDel(i).catch(()=>{});
+  msg('パッド'+(i+1)+'を消去しました');
+}
+
+// --- ループ ---
+// 伴奏の演奏中は拍に合わせ、録音の長さを拍の数に切り上げた間隔でくり返す。
+// 停止中は録音の長さのまま、すき間なくくり返す。
+function loopLen(i){
+  const d=samples[i].duration;
+  if(!timer)return d;
+  const beat=60/bpm;
+  return Math.max(1,Math.ceil(d/beat-0.15))*beat;
+}
+function nextBeat(){                         // 演奏中、次の拍の頭の時刻
+  const six=60/bpm/4,now=ctx.currentTime+0.01;
+  let g=nextTime+((4-step%4)%4)*six;
+  while(g-4*six>=now)g-=4*six;
+  return g;
+}
+function toggleLoop(i){
+  if(!samples[i]){msg('パッド'+(i+1)+'はまだ空です');return;}
+  if(loopNext[i]!==null){stopLoop(i);msg('パッド'+(i+1)+'のループを止めました');return;}
+  loopNext[i]=(timer&&$('quant').checked)?nextBeat():ctx.currentTime+0.02;
+  spEls[i].classList.add('looping');
+  if(!loopTimer)loopTimer=setInterval(loopTick,25);
+  loopTick();
+  msg('パッド'+(i+1)+'をループ中(もう一度押すと止まります)');
+}
+function stopLoop(i){
+  if(loopNext[i]===null)return;
+  loopNext[i]=null;spEls[i].classList.remove('looping');
+  if(voices[i])try{voices[i].stop();}catch(err){}
+  if(loopNext.every(v=>v===null)){clearInterval(loopTimer);loopTimer=null;}
+}
+function stopAllLoops(){for(let i=0;i<NSAMP;i++)stopLoop(i);}
+function loopTick(){
+  for(let i=0;i<NSAMP;i++){
+    while(loopNext[i]!==null&&loopNext[i]<ctx.currentTime+0.12){
+      if(!samples[i]){stopLoop(i);break;}
+      playAt(i,loopNext[i]);
+      loopNext[i]+=loopLen(i);
+    }
+  }
+}
 
 // --- 録音 ---
 async function startRec(i){
   if(recSlot>=0)stopRec();
+  stopLoop(i);
   if(!navigator.mediaDevices||!window.MediaRecorder){msg('このブラウザは録音に対応していません');return;}
   let stream;
   try{
@@ -438,13 +517,17 @@ async function decode(blob){
 // --- 再生 ---
 function playSample(i){
   const buf=samples[i];
-  if(!buf){msg('パッド'+(i+1)+'はまだ空です。録音モードで録音してください');return;}
+  if(!buf){msg('パッド'+(i+1)+'はまだ空です。🎤録音で録音してください');return;}
   let t=ctx.currentTime+0.005;
   if(timer&&$('quant').checked){                 // 演奏中は次の16分音符に合わせる
     const six=60/bpm/4;let g=nextTime;
     while(g-six>=t)g-=six;
     t=g;
   }
+  playAt(i,t);
+}
+function playAt(i,t){
+  const buf=samples[i];
   if(voices[i])try{voices[i].stop(t);}catch(err){}   // 同じパッドは前の音を止める
   const s=ctx.createBufferSource(),g=ctx.createGain();
   s.buffer=buf;g.gain.value=0.9;
@@ -462,6 +545,9 @@ const DB=new Promise((res,rej)=>{
 });
 function dbPut(k,v){return DB.then(db=>new Promise((res,rej)=>{
   const t=db.transaction('samples','readwrite');t.objectStore('samples').put(v,k);
+  t.oncomplete=res;t.onerror=()=>rej(t.error);}));}
+function dbDel(k){return DB.then(db=>new Promise((res,rej)=>{
+  const t=db.transaction('samples','readwrite');t.objectStore('samples').delete(k);
   t.oncomplete=res;t.onerror=()=>rej(t.error);}));}
 function dbAll(){return DB.then(db=>new Promise((res,rej)=>{
   const out=[],r=db.transaction('samples').objectStore('samples').openCursor();
@@ -490,14 +576,14 @@ $('export').addEventListener('pointerdown',e=>{
   exRec.start();exStart=Date.now();
   $('export').classList.add('on');
   const upd=()=>{const s=Math.floor((Date.now()-exStart)/1000);
-    $('export').textContent='⏹ 書き出し終了 '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+    $('export').textContent='⏹ 停止 '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
   upd();exTick=setInterval(upd,500);
   msg('書き出し中: 伴奏とパッドの音を録っています(マイクの声は入りません)');
 });
 async function finishExport(){
   clearInterval(exTick);
   const type=exRec.mimeType;exRec=null;
-  $('export').classList.remove('on');$('export').textContent='⏺ 演奏を書き出し';
+  $('export').classList.remove('on');$('export').textContent='⏺ 書き出し';
   const blob=new Blob(exChunks,{type});
   const d=new Date(),p=n=>String(n).padStart(2,'0');
   const name='banso-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes());
