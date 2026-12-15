@@ -39,11 +39,34 @@
   .btns button{flex:1;height:52px;border:none;border-radius:12px;background:#2a3050;color:#fff;font-size:17px;font-weight:bold}
   #recmode.on{background:#e0304a}
   #export.on{background:#e0304a}
+  /* 曲の切り替え */
+  #songs{display:flex;gap:6px;flex-shrink:0}
+  #tabs{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+  #tabs button,#edit{height:44px;border:none;border-radius:10px;background:#20253a;color:#9aa;font-size:14px;
+      padding:0 4px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  #tabs button.cur{background:#3d4670;color:#fff;font-weight:bold}
+  #edit{width:74px;background:#2a3050;color:#fff}
+  #pads.many .pad{font-size:30px;border-radius:16px}
+  /* 編集画面 */
+  #editor{position:fixed;inset:0;background:#12141c;padding:14px;display:flex;flex-direction:column;gap:10px;overflow:auto;z-index:10}
+  #editor[hidden]{display:none}
+  .ehead{display:flex;align-items:center;gap:10px;font-size:18px}
+  #ename{flex:1;min-width:0;height:46px;font-size:18px;border-radius:10px;border:none;padding:0 10px;background:#20253a;color:#fff}
+  .ehint{font-size:13px;color:#9aa}
+  #elist{display:flex;flex-direction:column;gap:8px}
+  .erow{display:flex;align-items:center;gap:8px}
+  .erow span{width:28px;color:#9aa;text-align:right}
+  .erow select{flex:1;height:50px;font-size:20px;border-radius:10px;border:none;background:#2a3050;color:#fff;padding:0 8px}
+  .erow button{width:50px;height:50px;border:none;border-radius:10px;background:#3a2030;color:#fff;font-size:20px}
+  #eadd{height:50px;border:2px dashed #3a4166;border-radius:12px;background:transparent;color:#9aa;font-size:18px}
+  .ebtns{display:flex;gap:10px;margin-top:auto;padding-top:6px}
+  .ebtns button{flex:1;height:58px;border:none;border-radius:14px;font-size:20px;font-weight:bold;background:#2a3050;color:#fff}
+  #esave{background:#35c98a;color:#012}
   #msg{min-height:18px;font-size:13px;color:#9aa;text-align:center;margin-top:-4px}
 </style>
 </head>
 <body>
-<h1>伴奏パッド(4コード・ループ)</h1>
+<div id="songs"><div id="tabs"></div><button id="edit">✎ 編集</button></div>
 
 <div id="pads"></div>
 
@@ -69,11 +92,42 @@
 </div>
 <button id="play">▶ スタート</button>
 
+<div id="editor" hidden>
+  <div class="ehead">
+    <b>曲を編集</b>
+    <input id="ename" maxlength="12" placeholder="曲名">
+  </div>
+  <div class="ehint">1小節に1コード。上から順に進んでループします(最大8小節)</div>
+  <div id="elist"></div>
+  <button id="eadd">＋ コードを追加</button>
+  <div class="ebtns">
+    <button id="ecancel">キャンセル</button>
+    <button id="esave">保存</button>
+  </div>
+</div>
+
 <script>
 const NOTE=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 const NOTE_FLAT=['C','D♭','D','E♭','E','F','G♭','G','A♭','A','B♭','B'];   // キーを下げたとき用
-// C#m / F#m / A / B (MIDI番号: C#3=49)
-const CHORDS=[{root:49,minor:true},{root:54,minor:true},{root:57,minor:false},{root:59,minor:false}];
+// 入力できるルート音(♯と♭の両方の書き方)と、コードの種類ごとの構成音(半音)
+const ROOTS=['C','C#','D♭','D','D#','E♭','E','F','F#','G♭','G','G#','A♭','A','A#','B♭','B'];
+const PC={C:0,'C#':1,'D♭':1,D:2,'D#':3,'E♭':3,E:4,F:5,'F#':6,'G♭':6,G:7,'G#':8,'A♭':8,A:9,'A#':10,'B♭':10,B:11};
+const QUAL={'':[0,4,7],m:[0,3,7],'7':[0,4,7,10],m7:[0,3,7,10],maj7:[0,4,7,11],
+  sus4:[0,5,7],add9:[0,4,7,14],dim:[0,3,6],aug:[0,4,8],'6':[0,4,7,9],m6:[0,3,7,9]};
+const MAXBARS=8,NSONG=4;
+const defSong=n=>({name:'曲'+n,chords:['C','G','Am','F'].map(parseChord),bpm:96,tr:0});
+function parseChord(s){const r=/^[A-G](#|♭)?/.exec(s)[0];return{r,q:s.slice(r.length)};}
+
+// ---- 曲の保存 (localStorage) ----
+let store;
+try{store=JSON.parse(localStorage.getItem('banso-songs'));}catch(e){}
+if(!store||!Array.isArray(store.songs)){
+  store={cur:0,songs:[{name:'サンプル',chords:['C#m','F#m','A','B'].map(parseChord),bpm:96,tr:0}]};
+}
+for(let i=store.songs.length;i<NSONG;i++)store.songs.push(defSong(i+1));
+const saveStore=()=>{try{localStorage.setItem('banso-songs',JSON.stringify(store));}catch(e){}};
+const song=()=>store.songs[store.cur];
+let CHORDS=[];
 // 16分音符の位置 (0〜15)。3+3+2 / 3+3+2 のシンコペーション
 const HIT=[0,3,6,8,11,14];
 const BASS=[0,3,6,8,11,14];
@@ -85,27 +139,94 @@ let bpm=96,tr=0,cur=0,step=0,bar=0,nextTime=0,counting=0;
 
 const $=id=>document.getElementById(id);
 const hz=m=>440*Math.pow(2,(m-69)/12);
-const chordName=c=>(tr<0?NOTE_FLAT:NOTE)[((c.root+tr)%12+12)%12]+(c.minor?'m':'');
+// キー±0は入力どおり、上げたら♯、下げたら♭で表示
+const chordName=c=>(tr===0?c.r:(tr<0?NOTE_FLAT:NOTE)[((PC[c.r]+tr)%12+12)%12])+c.q;
 
 // ---- 画面 ----
-const padEls=CHORDS.map((c,i)=>{
-  const b=document.createElement('button');
-  b.className='pad';
-  b.addEventListener('pointerdown',e=>{
-    e.preventDefault();init();
-    cur=i;light(i);
-    if(!timer)stab(i,ctx.currentTime+0.01,0.3);   // 停止中は単発で鳴らす
+let padEls=[];
+function renderPads(){
+  CHORDS=song().chords;
+  const box=$('pads');box.innerHTML='';
+  box.classList.toggle('many',CHORDS.length>4);
+  box.style.gridTemplateRows='repeat('+Math.ceil(CHORDS.length/2)+',1fr)';
+  padEls=CHORDS.map((c,i)=>{
+    const b=document.createElement('button');
+    b.className='pad';
+    b.addEventListener('pointerdown',e=>{
+      e.preventDefault();init();
+      cur=i;light(i);
+      if(!timer)stab(i,ctx.currentTime+0.01,0.3);   // 停止中は単発で鳴らす
+    });
+    box.appendChild(b);
+    return b;
   });
-  $('pads').appendChild(b);
-  return b;
-});
+  if(cur>=CHORDS.length)cur=0;
+  labels();light(cur);
+}
+function renderTabs(){
+  const box=$('tabs');box.innerHTML='';
+  store.songs.forEach((s,i)=>{
+    const b=document.createElement('button');
+    b.textContent=s.name||('曲'+(i+1));
+    b.classList.toggle('cur',i===store.cur);
+    b.addEventListener('pointerdown',e=>{e.preventDefault();selectSong(i);});
+    box.appendChild(b);
+  });
+}
+function selectSong(i){
+  if(timer)stop();
+  store.cur=i;saveStore();
+  bpm=song().bpm||96;tr=song().tr||0;
+  $('bpm').value=bpm;$('bpmv').textContent=bpm;
+  cur=0;renderTabs();renderPads();
+}
 function labels(){
   padEls.forEach((b,i)=>b.textContent=chordName(CHORDS[i]));
   $('trv').textContent=(tr>0?'+':tr<0?'':'±')+tr;
 }
 function light(i){padEls.forEach((b,j)=>b.classList.toggle('on',i===j));}
 function at(t,fn){setTimeout(fn,Math.max(0,(t-ctx.currentTime)*1000));}
-labels();light(0);
+
+// ---- 編集画面 ----
+let draft=null;
+const QNAMES=Object.keys(QUAL);
+function openEditor(){
+  if(timer)stop();
+  draft=JSON.parse(JSON.stringify(song()));
+  $('ename').value=draft.name;
+  drawEditor();
+  $('editor').hidden=false;
+}
+function drawEditor(){
+  const list=$('elist');list.innerHTML='';
+  draft.chords.forEach((c,i)=>{
+    const row=document.createElement('div');row.className='erow';
+    const n=document.createElement('span');n.textContent=i+1;
+    const rs=document.createElement('select');
+    ROOTS.forEach(r=>rs.add(new Option(r,r,false,r===c.r)));
+    rs.addEventListener('change',()=>{c.r=rs.value;});
+    const qs=document.createElement('select');
+    QNAMES.forEach(q=>qs.add(new Option(q===''?'(メジャー)':q,q,false,q===c.q)));
+    qs.addEventListener('change',()=>{c.q=qs.value;});
+    const del=document.createElement('button');del.textContent='✕';
+    del.disabled=draft.chords.length<=1;
+    del.addEventListener('click',()=>{draft.chords.splice(i,1);drawEditor();});
+    row.append(n,rs,qs,del);list.appendChild(row);
+  });
+  $('eadd').hidden=draft.chords.length>=MAXBARS;
+}
+$('edit').addEventListener('click',openEditor);
+$('eadd').addEventListener('click',()=>{
+  const last=draft.chords[draft.chords.length-1];
+  draft.chords.push({r:last.r,q:last.q});drawEditor();
+});
+$('ecancel').addEventListener('click',()=>{$('editor').hidden=true;draft=null;});
+$('esave').addEventListener('click',()=>{
+  draft.name=$('ename').value.trim()||('曲'+(store.cur+1));
+  store.songs[store.cur]=draft;draft=null;saveStore();
+  $('editor').hidden=true;
+  selectSong(store.cur);
+});
 
 // ---- 音 ----
 function init(){
@@ -137,9 +258,12 @@ function marimba(m,t,vol){
 }
 // ベース: 低音 + スマホのスピーカーでも聞こえるよう1オクターブ上を薄く
 function bass(m,t){tone('triangle',hz(m),t,0.5,0.28);tone('sine',hz(m)*2,t,0.15,0.2);}
+// コードのルート音 (C3〜B3 = MIDI 48〜59)。和音はその1オクターブ上
+const rootMidi=c=>48+PC[c.r]+tr;
 function stab(i,t,vol){
-  const c=CHORDS[i],r=c.root+tr+12;
-  [r,r+(c.minor?3:4),r+7].forEach(m=>marimba(m,t,vol));
+  const c=CHORDS[i],r=rootMidi(c)+12,iv=QUAL[c.q]||QUAL[''];
+  const v=vol*(iv.length>3?0.85:1);              // 4和音は少し小さく
+  iv.forEach(x=>marimba(r+x,t,v));
 }
 function kick(t){
   const o=ctx.createOscillator(),g=ctx.createGain();
@@ -167,12 +291,12 @@ function schedule(s,t){
     return;
   }
   if(s===0){
-    if($('auto').checked&&bar>0)cur=(cur+1)%4;   // 1小節ごとに次のコードへ
+    if($('auto').checked&&bar>0)cur=(cur+1)%CHORDS.length;   // 1小節ごとに次のコードへ
     const i=cur;
     at(t,()=>{if(timer)light(i);});
   }
   if(HIT.includes(s))stab(cur,t,(s===0||s===8)?0.22:0.15);
-  if(BASS.includes(s))bass(CHORDS[cur].root+tr-12,t);
+  if(BASS.includes(s))bass(rootMidi(CHORDS[cur])-12,t);
   if($('drum').checked){
     if(KICK.includes(s))kick(t);
     if(SNARE.includes(s))noise(t,'bandpass',1800,0.4,0.12);
@@ -403,9 +527,13 @@ function save(blob,name){
   setTimeout(()=>URL.revokeObjectURL(a.href),60000);
 }
 
+// テンポとキーは曲ごとに覚える
 $('bpm').addEventListener('input',e=>{bpm=+e.target.value;$('bpmv').textContent=bpm;});
-$('up').addEventListener('pointerdown',e=>{e.preventDefault();if(tr<6){tr++;labels();}});
-$('down').addEventListener('pointerdown',e=>{e.preventDefault();if(tr>-6){tr--;labels();}});
+$('bpm').addEventListener('change',()=>{song().bpm=bpm;saveStore();});
+const setTr=v=>{tr=v;song().tr=tr;saveStore();labels();};
+$('up').addEventListener('pointerdown',e=>{e.preventDefault();if(tr<6)setTr(tr+1);});
+$('down').addEventListener('pointerdown',e=>{e.preventDefault();if(tr>-6)setTr(tr-1);});
+selectSong(store.cur);
 </script>
 </body>
 </html>
